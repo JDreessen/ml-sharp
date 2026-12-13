@@ -13,16 +13,27 @@ We present SHARP, an approach to photorealistic view synthesis from a single ima
 
 ## Getting started
 
-We recommend to first create a python environment:
+We recommend creating a virtual environment that can use packages already installed
+in your system Python:
 
 ```
-conda create -n sharp python=3.13
+python -m venv --system-site-packages .venv
+source .venv/bin/activate
 ```
 
-Afterwards, you can install the project using
+Install the project dependencies:
 
 ```
 pip install -r requirements.txt
+```
+
+The `runtime` extra contains PyTorch, torchvision, timm, and gsplat. It is not
+installed by default, so an existing system installation remains available in the
+virtual environment. If you do not have these packages installed, install the extra
+instead:
+
+```
+pip install -e ".[runtime]"
 ```
 
 To test the installation, run
