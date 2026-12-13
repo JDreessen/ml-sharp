@@ -50,6 +50,12 @@ To run prediction:
 sharp predict -i /path/to/input/images -o /path/to/output/gaussians
 ```
 
+For CUDA inference, the ViT encoder processes image patches one at a time and moves
+its weights to CPU after feature extraction to reduce peak GPU memory without using
+mixed precision or changing the default image resolution. The weights are restored
+for the next image, and each image's output is released before processing the next
+one. Close other GPU-intensive workloads if CUDA memory is still insufficient.
+
 The model checkpoint will be downloaded automatically on first run and cached locally at `~/.cache/torch/hub/checkpoints/`.
 
 Alternatively, you can download the model directly:

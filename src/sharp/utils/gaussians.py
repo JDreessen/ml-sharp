@@ -350,6 +350,7 @@ def save_ply(
     """Save a predicted Gaussian3D to a ply file."""
 
     def _inverse_sigmoid(tensor: torch.Tensor) -> torch.Tensor:
+        tensor = tensor.float().clamp(min=1e-6, max=1.0 - 1e-6)
         return torch.log(tensor / (1.0 - tensor))
 
     xyz = gaussians.mean_vectors.flatten(0, 1)

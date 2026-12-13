@@ -204,6 +204,15 @@ class SlidingPyramidNetwork(BaseEncoder):
 
     def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
         """Encode input at multiple resolutions."""
+        offload_after_inference = (
+            isinstance(x, torch.Tensor)
+            and x.device.type == "cuda"
+            and not self.training
+            and not torch.is_grad_enabled()
+        )
+        if offload_after_inference and next(self.parameters()).device != x.device:
+            self.to(x.device)
+
         batch_size = x.shape[0]
 
         # Step 0: create a 3-level image pyramid.
@@ -230,6 +239,7 @@ class SlidingPyramidNetwork(BaseEncoder):
             x2_patches = x2
             padding = 0
         x0_tile_size = x0_patches.shape[0]
+        patch_sizes = [len(x0_patches), len(x1_patches), len(x2_patches)]
 
         # Concatenate all the sliding window patches and form a batch of size
         # (35=5x5+3x3+1x1) or (21=4x4+2x2+1x1).
@@ -237,8 +247,9 @@ class SlidingPyramidNetwork(BaseEncoder):
             (x0_patches, x1_patches, x2_patches),
             dim=0,
         )
+        del x1, x0_patches, x1_patches
 
-        # Run the ViT model and get the result of large batch size.
+        # Run the ViT model on all pyramid patches.
         #
         # For the retrieval of intermediate features forward hooks are more concise,
         # but they are not well compatible with symbolic tracing because attributes
@@ -246,7 +257,10 @@ class SlidingPyramidNetwork(BaseEncoder):
         # be preserved during graph transformation, leading to unexpected behavior.
         # To avoid such issues it is safer not to use them because they are not
         # essential here.
-        x_pyramid_encodings, patch_intermediate_features = self.patch_encoder(x_pyramid_patches)
+        x_pyramid_encodings, patch_intermediate_features = self._encode_patches(
+            x_pyramid_patches
+        )
+        del x_pyramid_patches
 
         # Step 3: merging.
         # Merge highres latent encoding.
@@ -271,9 +285,7 @@ class SlidingPyramidNetwork(BaseEncoder):
 
         # Split the 35 batch size from pyramid encoding back into 5x5+3x3+1x1.
         x0_encodings, x1_encodings, x2_encodings = torch.split(
-            x_pyramid_encodings,
-            [len(x0_patches), len(x1_patches), len(x2_patches)],
-            dim=0,
+            x_pyramid_encodings, patch_sizes, dim=0
         )
 
         # 96x96 feature maps by merging 5x5 @ 24x24 patches with overlaps.
@@ -287,6 +299,7 @@ class SlidingPyramidNetwork(BaseEncoder):
 
         # Apply the image encoder.
         x_lowres_features, image_intermediate_features = self.image_encoder(x2_patches)
+        del x2, x2_patches
 
         # Upsample feature maps.
         x_latent0_features = checkpoint_wrapper(self, self.upsample_latent0, x_latent0_features)
@@ -309,7 +322,36 @@ class SlidingPyramidNetwork(BaseEncoder):
             x_lowres_features,
         ]
 
+        if offload_after_inference:
+            self.to("cpu")
+            torch.cuda.empty_cache()
+
         return output
+
+    def _encode_patches(
+        self, patches: torch.Tensor
+    ) -> tuple[torch.Tensor, dict[int, torch.Tensor]]:
+        """Encode patches in small batches during evaluation to limit peak memory."""
+        if self.training:
+            return self.patch_encoder(patches)
+
+        encoding, patch_features = self.patch_encoder(patches[:1])
+        x_pyramid_encodings = encoding.new_empty((len(patches), *encoding.shape[1:]))
+        x_pyramid_encodings[:1].copy_(encoding)
+        intermediate_features = {
+            layer: features.new_empty((len(patches), *features.shape[1:]))
+            for layer, features in patch_features.items()
+        }
+        for layer, features in patch_features.items():
+            intermediate_features[layer][:1].copy_(features)
+
+        for index, patch in enumerate(patches[1:].split(1, dim=0), start=1):
+            encoding, patch_features = self.patch_encoder(patch)
+            for layer, features in patch_features.items():
+                intermediate_features[layer][index : index + 1].copy_(features)
+            x_pyramid_encodings[index : index + 1].copy_(encoding)
+
+        return x_pyramid_encodings, intermediate_features
 
 
 # It seems that torch.fx.wrap can only be applied to functions, not methods.

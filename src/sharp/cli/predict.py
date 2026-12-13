@@ -154,6 +154,8 @@ def predict_cli(
             metadata = SceneMetaData(intrinsics[0, 0].item(), (width, height), "linearRGB")
             render_gaussians(gaussians, metadata, output_video_path)
 
+        del gaussians
+
 
 @torch.no_grad()
 def predict_image(
